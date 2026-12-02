@@ -23,3 +23,7 @@ clearRX	KEYWORD2
 getByte	KEYWORD2
 getInt	KEYWORD2
 getString	KEYWORD2
+setKwp	KEYWORD2
+getKwp	KEYWORD2
+getIso	KEYWORD2
+getPayloadOffset	KEYWORD2

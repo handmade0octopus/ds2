@@ -76,10 +76,8 @@ void DS2::newCommand() {
 
 bool DS2::compareCommands(uint8_t compA[], uint8_t compB[]) {
 	bool same = true;
-	uint8_t length;
-	if(!kwp && compA[1] == compB[1]) length = compA[1];
-	else if(kwp && compA[3] == compB[3]) length = compA[3] + 5;
-	else return false;
+	uint8_t length = frameLength(compA);
+	if(length != frameLength(compB)) return false;
 	
 	for(uint8_t i = 0; i < length; i++) {
 		if(compA[i] != compB[i]) {
@@ -92,8 +90,7 @@ bool DS2::compareCommands(uint8_t compA[], uint8_t compB[]) {
 
 bool DS2::copyCommand(uint8_t target[], uint8_t source[]) {
 	if(compareCommands(target, source)) return true;
-	uint8_t length = source[1];
-	if(kwp) length = source[3] + 5;
+	uint8_t length = frameLength(source);
 	for(uint8_t i = 0; i < length; i++) {
 		target[i] = source[i];
 	}
@@ -103,13 +100,8 @@ bool DS2::copyCommand(uint8_t target[], uint8_t source[]) {
 
 uint8_t DS2::writeData(uint8_t data[], uint8_t length) {
 	timeStamp = millis();
-	if(!kwp) {
-		device = data[0];
-		echoLength = data[1];
-	} else {
-		device = data[1];
-		echoLength = data[3] + 5;
-	}
+	device = data[kwp ? 1 : 0];
+	echoLength = frameLength(data);
 	if(length != 0) {
 		responseLength = length;
 		return writeToSerial(data, length);
@@ -130,45 +122,20 @@ uint8_t DS2::writeToSerial(uint8_t data[], uint8_t length) {
 }
 
 bool DS2::readCommand(uint8_t data[]) {
-	if(!kwp && (blocking || serial.available() > 1)) {
-			uint32_t startTime = millis();
-			uint8_t checksum = serial.read();
-			data[0] = checksum;
-			echoLength = serial.read();
-			data[1] = echoLength;
-			checksum ^= echoLength;
-			while(echoLength-2 > serial.available()) if(millis() - startTime > timeout) break;
-			for(uint8_t i = 2; i < echoLength; i++) {
-				data[i] = serial.read();
-				checksum ^= data[i];
-			}
-			echoLength = 0;
-			if(checksum != 0) return false;
-			device = data[0];
-			return true;
+	uint8_t head = kwp ? 4 : 2; // bytes needed to know the frame length
+	if(!blocking && serial.available() < head) return false;
+	uint32_t startTime = millis();
+	for(uint8_t i = 0; i < head; i++) data[i] = serial.read();
+	uint8_t length = frameLength(data);
+	while(serial.available() < length - head) {
+		if(millis() - startTime > timeout) break;
+		delay(1);
 	}
-	if(kwp && (blocking || serial.available() > 3)) {
-		uint32_t startTime = millis();
-		uint8_t checksum = serial.read();
-		data[0] = checksum;
-		data[1] = serial.read();
-		data[2] = serial.read();
-		data[3] = serial.read();
-		echoLength = data[3] + 5;
-		while(serial.available() < echoLength-4) {
-			if(millis() - startTime > timeout) break;
-			delay(1);
-		}
-		for(uint8_t i = 1; i < echoLength; i++) {
-			if(i > 3) data[i] = serial.read();
-			checksum ^= data[i];
-		}
-		echoLength = 0;
-		if(checksum != 0) return false;
-		device = data[1];
-		return true;
-	}
-	return false;
+	for(uint8_t i = head; i < length; i++) data[i] = serial.read();
+	echoLength = 0;
+	if(length <= head || calcChecksum(data, length - 1) != data[length - 1]) return false;
+	device = data[kwp ? 1 : 0];
+	return true;
 }
 
 bool DS2::readData(uint8_t data[]) {
@@ -201,13 +168,9 @@ bool DS2::readData(uint8_t data[]) {
 			}
 			if(available == 0) break;
 			data[i] = serial.read();
-			// Check Echo
-			if(i == echoOffset - 1) {
-				if(echoLength != 0 && data[i] + (kwp ? 5 : 0) != echoLength) {
-					echoLength = 0;
-				}
-			}
-			if(i == echoLength + echoOffset - 1) responseLength = data[i] + echoLength + (kwp ? 5 : 0);
+			// Check Echo: no echo on the wire when the first frame is not our command
+			if(i == echoOffset - 1 && echoLength != 0 && frameLength(data) != echoLength) echoLength = 0;
+			if(i == echoLength + echoOffset - 1) responseLength = frameLength(data + echoLength) + echoLength;
 		}
 		return checkData(data);
 	}
@@ -223,21 +186,41 @@ void DS2::clearData(uint8_t data[]) {
 
 bool DS2::checkData(uint8_t data[], bool fix) {
 	uint8_t echo = 0;
-	if(echoLength != 0 && !fix) echo += (kwp ? data[3] + 5 : data[1]);
-	uint8_t checksum = data[echo];
-	uint8_t checkLen = (kwp ? data[echo+3]+echo + 5 : data[echo+1]+echo);
-	for(uint8_t i = echo+1; i < checkLen; i++) {
-		checksum ^= data[i];
-	}
+	if(echoLength != 0 && !fix) echo = frameLength(data);
+	uint8_t length = frameLength(data + echo);
+	if(length < 2) return false;
+	uint8_t last = echo + length - 1;
+	uint8_t checksum = calcChecksum(data + echo, length - 1);
 
-	if(checksum == 0) {
+	if(checksum == data[last]) {
 		commandsPerSecond = 1000.0/(millis() - timeStamp);
 		timeStamp = millis();
 		return true;
 	} else {
-		if(fix) data[checkLen-1] = checksum;
+		if(fix) data[last] = checksum;
 		return false;
 	}
+}
+
+uint8_t DS2::frameLength(uint8_t frame[]) {
+	if(!kwp) return frame[1];
+	if(iso && (frame[0] & 0x3F)) return (frame[0] & 0x3F) + 4;
+	return frame[3] + 5;
+}
+
+uint8_t DS2::headerLength(uint8_t frame[]) {
+	if(!kwp) return 3; // device, length, ack
+	return (iso && (frame[0] & 0x3F)) ? 3 : 4;
+}
+
+uint8_t DS2::calcChecksum(uint8_t data[], uint8_t length) {
+	uint8_t checksum = 0;
+	for(uint8_t i = 0; i < length; i++) checksum = iso ? (uint8_t)(checksum + data[i]) : (checksum ^ data[i]);
+	return checksum;
+}
+
+uint8_t DS2::getPayloadOffset(uint8_t data[]) {
+	return echoLength + headerLength(data + echoLength);
 }
 
 bool DS2::checkDataOk(uint8_t data[]) {
@@ -324,13 +307,13 @@ void DS2::setMaxDataLength(uint8_t dataLength) {
 
 // Getting data
 uint8_t DS2::getByte(uint8_t data[], uint8_t offset) {
-	uint8_t dataPoint = echoLength + offset + (kwp ? 4 : 3);
+	uint8_t dataPoint = getPayloadOffset(data) + offset;
 	return data[dataPoint];
 }
 
 uint16_t DS2::getInt(uint8_t data[], uint8_t offset){
 	uint16_t result = 0;
-	uint8_t dataPoint = echoLength + offset + (kwp ? 4 : 3);
+	uint8_t dataPoint = getPayloadOffset(data) + offset;
 	((uint8_t *)&result)[1] = data[dataPoint++];
 	((uint8_t *)&result)[0] = data[dataPoint];
 	return result;
@@ -338,7 +321,7 @@ uint16_t DS2::getInt(uint8_t data[], uint8_t offset){
 
 uint64_t DS2::getUint64(uint8_t data[], uint8_t offset, bool reverseEndianess = false, uint8_t length = 8) {
 	uint64_t result = 0;
-	uint8_t dataPoint = echoLength + offset + (kwp ? 4 : 3);
+	uint8_t dataPoint = getPayloadOffset(data) + offset;
 	for(uint8_t i = 0; i < length && i < 8; i++) {
 		if(reverseEndianess) ((uint8_t *)&result)[i] = data[dataPoint+i];
 		else ((uint8_t *)&result)[length-1-i] = data[dataPoint+i];
@@ -348,7 +331,7 @@ uint64_t DS2::getUint64(uint8_t data[], uint8_t offset, bool reverseEndianess = 
 	
 uint8_t DS2::getString(uint8_t data[], char string[], uint8_t offset, uint8_t length) {
 	uint8_t charPos = 0;
-	uint8_t totalOffset = offset + echoLength + (kwp ? 4 : 3);
+	uint8_t totalOffset = getPayloadOffset(data) + offset;
 	for(uint8_t i = totalOffset; i < length + totalOffset; i++) {
 		string[charPos++] = (char) data[i];
 		if(i + 1 == length + totalOffset) string[charPos++] = (char) 0;
@@ -362,7 +345,7 @@ uint8_t DS2::getString(uint8_t data[], char string[], uint8_t offset, uint8_t le
 
 uint8_t DS2::getArray(uint8_t data[], uint8_t array[], uint8_t offset, uint8_t length) {
 	uint8_t charPos = 0;
-	uint8_t totalOffset = offset + echoLength + (kwp ? 4 : 3);
+	uint8_t totalOffset = getPayloadOffset(data) + offset;
 	for(uint16_t i = totalOffset; i < length + totalOffset; i++) {
 		array[charPos++] = (char) data[i];
 	}

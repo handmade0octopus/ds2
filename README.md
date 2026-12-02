@@ -27,7 +27,14 @@
 	-	ECU id - {0x12, 0x04, 0x00, 0x16}
 	-	General values - {0x12, 0x05, 0x0B, 0x03, 0x1F}
 	
-	
+
+## Protocol KWP2000 (K-line)
+*	`setKwp(true)` - BMW KWP2000* (ME7.2, ME9.2, MSV70, DDE): {0xB8, target, source, length, payload..., XOR checksum}
+*	`setKwp(true, true)` - ISO 14230 KWP2000 (e.g. BMW Motorrad BMS-K): {0x80 | length, target, source, payload..., checksum}
+	or {0x80, target, source, length, payload..., checksum} for payloads over 63 bytes. The checksum is the sum of all previous bytes modulo 256.
+	Wake the ECU with StartCommunication {0x81, 0x12, 0xF1, 0x81, 0x05}. The UART must run 8N1 (usually 10400 baud), not DS2's 8E1.
+*	In both KWP modes `getByte`/`getInt`/`getUint64` offsets start at the service id byte of the response (`getPayloadOffset(data)`).
+
 > #### Copyright 2020 - Made by sorek.uk
 
 > Permission is hereby granted, free of charge, to any person obtaining a copy of this software

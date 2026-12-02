@@ -17,6 +17,8 @@ WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN 
 /* Version history of DS2.h lib:
 
 v1.0: INITIAL RELEASE
+v1.1: ISO 14230 KWP2000 framing - setKwp(true, true): length in the format byte (0x80 | len,
+      or 0x80 + separate length byte), additive checksum. setKwp(bool) keeps BMW KWP2000*.
 
 */
 
@@ -53,7 +55,15 @@ v1.0: INITIAL RELEASE
 *	Some commands for DS2 for BMW:
 	- 	ECU id - {0x12, 0x04, 0x00, 0x16}
 	-	General values - {0x12, 0x05, 0x0B, 0x03, 0x1F}
-	
+
+*	KWP modes (setKwp):
+	-	BMW KWP2000* - setKwp(true): {0xB8, target, source, length, payload..., XOR checksum}
+	-	ISO 14230 KWP2000 - setKwp(true, true): {0x80 | length, target, source, payload..., SUM checksum}
+		or {0x80, target, source, length, payload..., SUM checksum} for payloads over 63 bytes.
+		The checksum is the sum of all previous bytes modulo 256.
+		StartCommunication (wake-up) - {0x81, 0x12, 0xF1, 0x81, 0x05}
+	Payload offsets in getByte/getInt/... start at the service id byte in both KWP modes.
+
 **/
 // Default timeout for message
 #ifndef ISO_TIMEOUT
@@ -125,9 +135,11 @@ class DS2 {
 		uint8_t getEcho();
 		uint8_t setEcho(uint8_t echo);
 		
-		// KWP protocol handling
-		bool setKwp(bool kwpSet) { return (kwp = kwpSet); };
+		// KWP protocol handling; isoSet selects ISO 14230 framing (see top of file)
+		bool setKwp(bool kwpSet, bool isoSet = false) { iso = kwpSet && isoSet; return (kwp = kwpSet); };
 		bool getKwp() { return kwp; };
+		bool getIso() { return iso; };
+		uint8_t getPayloadOffset(uint8_t data[]); // index of the first payload byte (echo + header)
 		bool messageStatus() { return messageSent; };
 		
 		// Some ECUs like DDE4 need delay between bytes sent
@@ -144,6 +156,7 @@ class DS2 {
 	private:
 		Stream &serial;
 		bool kwp = false;
+		bool iso = false;
 		bool blocking = false;
 		bool messageSent = false;
 		
@@ -161,6 +174,9 @@ class DS2 {
 		float commandsPerSecond;
 		
 		uint8_t writeToSerial(uint8_t data[], uint8_t length);
+		uint8_t frameLength(uint8_t frame[]);  // whole frame incl. checksum
+		uint8_t headerLength(uint8_t frame[]); // bytes before the payload
+		uint8_t calcChecksum(uint8_t data[], uint8_t length); // XOR, or sum in ISO mode
 };
 
 #endif /* DS2_h */
